@@ -5785,6 +5785,174 @@ const CASE_STUDIES = [
     ]
   },
   {
+    id: 'square-payments-property-management',
+    title: 'Square Payments for a Property Management Platform: Card on File, Charge on Completion',
+    description: 'A property management platform that saves a tenant’s card with Square when a repair is reported, charges it only after the job is done and approved, and turns declined cards into Square invoices automatically.',
+    source: 'Portfolio',
+    tags: [
+      'custom-saas'
+    ],
+    tools: [
+      'Square Payments API',
+      'Square Web Payments SDK',
+      'Square Invoices',
+      'Square Webhooks',
+      'Node.js',
+      'TypeScript',
+      'React',
+      'PostgreSQL',
+      'Vercel'
+    ],
+    content: [
+      {
+        type: 'heading',
+        text: 'Overview'
+      },
+      {
+        type: 'p',
+        text: 'A property management platform with portals for owners, managers, tenants and vendors was rebuilt around Square as its single payment provider. Repairs, rent, refunds and payment exceptions now run through Square end to end, and the admin dashboard shows Square as the live payment source.'
+      },
+      {
+        type: 'img',
+        file: 'case-content/square-payments-property-management/02-admin-dashboard.jpg',
+        caption: 'The admin dashboard: portfolio figures for occupancy, leases, rent, maintenance and applications, with the Square payments panel and its latest rent invoices underneath.'
+      },
+      {
+        type: 'heading',
+        text: 'The Problem'
+      },
+      {
+        type: 'p',
+        text: 'Repair costs were collected after the fact. Once a contractor finished a job, the property manager had to work out what the tenant owed, ask for payment, and wait for a bank transfer. Payment details were not captured when the repair was requested, so every billable job turned into a follow-up conversation.'
+      },
+      {
+        type: 'p',
+        text: 'The workflow also carried risk. Nothing stopped the same job from being charged twice, declined cards only surfaced when someone noticed money had not arrived, and rent was tracked in one place while card payments lived in another. The team needed card payments that happen at the right moment, stay correct when things go wrong, and are visible in one dashboard.'
+      },
+      {
+        type: 'heading',
+        text: 'What the Automation Does'
+      },
+      {
+        type: 'img',
+        file: 'case-content/square-payments-property-management/01-admin-square-panel.jpg',
+        caption: 'The "Payment source: Square" panel shows the Square connection (Sandbox, Connected, AUD, Webhooks on), money collected this month, open invoices, repairs ready to charge and a counter of payments that need a person to act.'
+      },
+      {
+        type: 'subheading',
+        text: 'Step 1: The tenant saves a card with Square when reporting a repair'
+      },
+      {
+        type: 'p',
+        text: 'The repair form includes Square’s own secure card field. The card number goes straight from the tenant’s browser to Square, and the platform stores only Square’s card reference with the brand and last four digits. Nothing is charged and no hold is placed, so there is no authorisation that can expire while the job is scheduled.'
+      },
+      {
+        type: 'img',
+        file: 'case-content/square-payments-property-management/09-repair-request-card.jpg',
+        caption: 'The tenant’s repair request form, with the card already on file with Square. Nothing is charged when the request is sent.'
+      },
+      {
+        type: 'img',
+        file: 'case-content/square-payments-property-management/08-square-card-form.jpg',
+        caption: 'Square’s secure card field (Web Payments SDK). The card is saved with Square and only charged after the work is done and approved.'
+      },
+      {
+        type: 'subheading',
+        text: 'Step 2: The manager approves and Square charges the card'
+      },
+      {
+        type: 'p',
+        text: 'When the contractor marks the work order complete, it appears under "Ready to charge" with the cost pre-filled from the job. One click on "Approve & charge" sends the payment to Square against the saved card, records Square’s payment ID and receipt link, and updates the repair’s final cost.'
+      },
+      {
+        type: 'img',
+        file: 'case-content/square-payments-property-management/03-square-payments-ready.jpg',
+        caption: 'The Square payments page: completed work orders waiting under "Ready to charge", one with a card on file and one without a card that will become an invoice.'
+      },
+      {
+        type: 'img',
+        file: 'case-content/square-payments-property-management/04-approve-and-charge.jpg',
+        caption: 'Approve and charge: the amount is pre-filled from the job, and Square charges the saved card. If the card is declined, Square emails the tenant an invoice with a pay link.'
+      },
+      {
+        type: 'subheading',
+        text: 'Step 3: Exceptions are handled automatically'
+      },
+      {
+        type: 'p',
+        text: 'If the card is declined, or the tenant never saved one, the platform creates a Square invoice and Square emails the tenant a pay link. The payment is flagged on the "Needs attention" counter until Square’s webhook confirms it is paid. Refunds, partial or full, are issued from the same screen and sent through Square.'
+      },
+      {
+        type: 'img',
+        file: 'case-content/square-payments-property-management/01b-needs-attention.jpg',
+        caption: 'A repair with no card on file, turned into a Square invoice and flagged under "Needs attention" until it is paid.'
+      },
+      {
+        type: 'img',
+        file: 'case-content/square-payments-property-management/07-tenant-payments.jpg',
+        caption: 'The tenant portal: the card on file, repairs with their Square receipts, and the full rent payment history.'
+      },
+      {
+        type: 'img',
+        file: 'case-content/square-payments-property-management/05-all-payments.jpg',
+        caption: 'Every Square charge, invoice and refund in one list, with links to each Square invoice and receipt, and a Refund button on completed payments.'
+      },
+      {
+        type: 'img',
+        file: 'case-content/square-payments-property-management/06-rent-invoices.jpg',
+        caption: 'Monthly rent invoices, created automatically every day for the current month. Tenants with a card on file are charged by Square autopay; others get an emailed pay link.'
+      },
+      {
+        type: 'heading',
+        text: 'Main Work Flow'
+      },
+      {
+        type: 'p',
+        text: 'Tenant reports a repair and saves a card → Square stores the card on file → Vendor completes the work order → Manager approves the charge → Square charges the saved card → Dashboard marks it completed with the receipt.'
+      },
+      {
+        type: 'p',
+        text: 'If the card is declined → Square emails an invoice with a pay link → "Needs attention" counter → a signed Square webhook marks it paid.'
+      },
+      {
+        type: 'heading',
+        text: 'Tools and Integrations Used'
+      },
+      {
+        type: 'list',
+        items: [
+          '**Square Payments, Cards, Customers, Orders, Invoices, Refunds and Locations APIs** for every money movement, called server-side with idempotency keys.',
+          '**Square Web Payments SDK** for the secure card field in the tenant portal.',
+          '**Square Webhooks** with HMAC-SHA256 signature verification for payment, invoice and refund updates.',
+          '**Node.js, TypeScript, Express, Prisma and PostgreSQL** for the API and payment records.',
+          '**React and Material UI** for the admin, manager and tenant dashboards.',
+          '**Vercel** hosting the dashboard and API, with Vercel Cron for the daily rent-invoice job and Neon Postgres as the database.'
+        ]
+      },
+      {
+        type: 'heading',
+        text: 'The Result'
+      },
+      {
+        type: 'p',
+        text: 'Billable repairs are now paid the moment they are approved, without chasing tenants. Payment details are captured when the repair is requested, the charge happens in one click once the work is verified, and the receipt comes straight from Square. A job can never be charged twice, a declined card turns into a Square invoice without anyone stepping in, and rent is invoiced and collected through the same Square account every month. Every flow was tested end to end against a live Square sandbox account. Moving to production only requires switching to production Square credentials, with no code changes.'
+      },
+      {
+        type: 'img',
+        file: 'case-content/square-payments-property-management/10-mobile-dashboard.jpg',
+        caption: 'The same dashboard on a phone, with the main sections in a bottom navigation bar.'
+      },
+      {
+        type: 'heading',
+        text: 'Summary'
+      },
+      {
+        type: 'p',
+        text: 'Square was integrated as the single payment provider for a property management platform. Tenants save a card with Square when they report a repair, managers approve and charge it once the job is complete, and Square handles receipts, invoices, autopay and refunds. Safeguards against double charges, signed webhooks and an exceptions counter keep the books correct when cards fail. The team stays in control, because every charge needs a manager’s approval and every exception is visible on one dashboard.'
+      }
+    ]
+  },
+  {
     id: 'support-email-clickup-automation',
     title: 'Support Email to ClickUp Ticket Automation',
     description: 'Turning every email sent to a shared support inbox into a correctly routed, duplicate-free ClickUp ticket through one n8n workflow.',
