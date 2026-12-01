@@ -149,10 +149,158 @@ function categoryCardHtml(cat, solo) {
   `;
 }
 
-function renderHome() {
-  const app = document.getElementById('app');
+// One case study as a card: used on category pages and in search results.
+function caseCardHtml(cs, solo) {
+  const tags = cs.tags
+    .map((t) => CATEGORIES.find((c) => c.slug === t))
+    .filter(Boolean)
+    .map((c) => `<span class="tag-pill">${iconHtml(c)} ${escapeHtml(c.name)}</span>`)
+    .join('');
+  const hasContent = Array.isArray(cs.content) && (cs.content.length || cs.isNew);
+  const href = hasContent ? `#/case/${cs.id}` : cs.url;
+  const linkAttrs = hasContent ? '' : ' target="_blank" rel="noopener noreferrer"';
+  const ctaLabel = hasContent ? 'Read case study' : 'Open case study';
+  const ctaIcon = hasContent ? '&rarr;' : '&nearr;';
+  const cover = cs.cover ? `<div class="card-cover"><img src="${escAttr(cs.cover)}" alt="" loading="lazy" /></div>` : '';
+  const icon = cs.icon ? `<span class="card-case-icon" aria-hidden="true">${escapeHtml(cs.icon)}</span> ` : '';
+  return `
+          <a class="card${solo ? ' card--row card--row-case' : ''}${cs.cover ? ' card--cover' : ''}" href="${escapeHtml(href)}"${linkAttrs}>
+            ${cover}<h3>${icon}${escapeHtml(cs.title)}</h3>
+            <p>${escapeHtml(cs.description)}</p>
+            <div class="tag-row">${tags}</div>
+            <span class="card-cta">${ctaLabel} <span aria-hidden="true">${ctaIcon}</span></span>
+          </a>
+        `;
+}
 
-  const sections = GROUPS.map((group) => {
+// ---------- search ----------
+// "All" looks through the title, description, tools, categories and the full text of every case
+// study; "Names only" looks at titles. Every word typed must be found. Title matches come first.
+const SEARCH_SCOPES = { all: 'All', name: 'Names only' };
+
+function plainText(v) {
+  if (v == null) return '';
+  if (typeof v === 'string') return v;
+  if (Array.isArray(v)) return v.map(plainText).join(' ');
+  if (typeof v === 'object') return Object.keys(v).filter((k) => k !== 'type' && k !== 'file').map((k) => plainText(v[k])).join(' ');
+  return String(v);
+}
+
+const foldText = (s) => String(s).normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase()
+  .replace(/\{\/?color(:[a-z]+)?\}/g, ' ').replace(/[*_`~[\]()#>|]/g, ' ').replace(/\s+/g, ' ');
+
+// Fuzzy matching: a typed word matches when it appears as typed, or when a word in the text is
+// within one typo (two for longer words), or starts with it allowing the same typos, so
+// "squre", "hubspt" or "dashbord" still find Square, HubSpot and dashboards.
+function editDistance(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let before = null;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    let best = i;
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (before && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) row[j] = Math.min(row[j], before[j - 2] + 1); // swapped letters
+      best = Math.min(best, row[j]);
+    }
+    if (best > max) return max + 1;
+    before = prev;
+    prev = row;
+  }
+  return prev[b.length];
+}
+
+// Every word in every case study, so close matches for a typed word are found once per search.
+let searchVocab = null;
+const variantCache = new Map();
+function closeWords(word) {
+  if (variantCache.has(word)) return variantCache.get(word);
+  const max = word.length >= 8 ? 2 : 1;
+  const found = new Map(); // close word -> number of typos
+  for (const t of searchVocab) {
+    if (t.length + max < word.length) continue;
+    let d = editDistance(word, t, max);
+    if (d > max && t.length > word.length) d = editDistance(word, t.slice(0, word.length), max);
+    if (d <= max) found.set(t, d);
+  }
+  variantCache.set(word, found);
+  return found;
+}
+
+// 1 = found as typed, 0.7 = one typo away, 0.4 = two typos away, 0 = not found.
+function wordMatch(word, field) {
+  if (field.text.includes(word)) return 1;
+  if (word.length < 4) return 0;
+  let best = 0;
+  for (const [t, d] of closeWords(word)) if (field.words.has(t)) best = Math.max(best, d === 1 ? 0.7 : 0.4);
+  return best;
+}
+
+// The searchable text of each case study, kept until it is edited.
+const searchCache = new WeakMap();
+function searchFields(cs) {
+  const hit = searchCache.get(cs);
+  if (hit && hit.title === cs.title && hit.description === cs.description && hit.content === cs.content && hit.tags === cs.tags.join()) return hit.fields;
+  searchVocab = null; // something changed: the word list is rebuilt
+  const field = (s) => { const text = foldText(s); return { text, words: new Set(text.split(/[^a-z0-9]+/).filter((w) => w.length > 2)) }; };
+  const cats = cs.tags.map((t) => (CATEGORIES.find((c) => c.slug === t) || {}).name || '').join(' ');
+  const fields = {
+    title: field(cs.title),
+    meta: field(`${(cs.tools || []).join(' ')} ${cats}`),
+    desc: field(cs.description),
+    body: field(plainText(cs.content)),
+  };
+  searchCache.set(cs, { title: cs.title, description: cs.description, content: cs.content, tags: cs.tags.join(), fields });
+  return fields;
+}
+
+function searchCases(query, scope) {
+  const words = [...new Set(foldText(query).split(/[^a-z0-9]+/).filter(Boolean))];
+  if (!words.length) return [];
+  const weights = scope === 'name' ? { title: 4 } : { title: 4, meta: 3, desc: 2, body: 1 };
+  const all = CASE_STUDIES.map(searchFields);
+  if (!searchVocab) {
+    searchVocab = new Set();
+    all.forEach((f) => Object.values(f).forEach((x) => x.words.forEach((w) => searchVocab.add(w))));
+    variantCache.clear();
+  }
+  const results = [];
+  CASE_STUDIES.forEach((cs, order) => {
+    const f = searchFields(cs);
+    let score = 0;
+    for (const w of words) {
+      let best = 0;
+      for (const key of Object.keys(weights)) {
+        const m = wordMatch(w, f[key]);
+        if (m) best = Math.max(best, m * weights[key]);
+        if (best === weights.title) break;
+      }
+      if (!best) return;
+      score += best;
+    }
+    if (f.title.text.includes(foldText(query).trim())) score += 2;
+    results.push({ cs, score, order });
+  });
+  return results.sort((a, b) => b.score - a.score || a.order - b.order).map((r) => r.cs);
+}
+
+function searchBarHtml(query, scope) {
+  return `
+    <form class="site-search" role="search" data-search>
+      <label class="site-search-box">
+        <span class="site-search-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
+        <input type="search" name="q" value="${escAttr(query)}" placeholder="Search case studies by name, tool or keyword" aria-label="Search case studies" autocomplete="off" />
+      </label>
+      <div class="site-search-scope" role="radiogroup" aria-label="Search in">
+        ${Object.keys(SEARCH_SCOPES).map((k) => `<button type="button" role="radio" class="site-search-chip${k === scope ? ' is-on' : ''}" data-scope="${k}" aria-checked="${k === scope}">${SEARCH_SCOPES[k]}</button>`).join('')}
+      </div>
+    </form>
+  `;
+}
+
+function homeSectionsHtml() {
+  return GROUPS.map((group) => {
     const cats = CATEGORIES.filter((c) => c.group === group.key);
     if (!cats.length) return '';
     return `
@@ -162,9 +310,51 @@ function renderHome() {
       </section>
     `;
   }).join('');
+}
 
-  app.innerHTML = sections;
+function searchResultsHtml(query, scope) {
+  const found = searchCases(query, scope);
+  const count = `<p class="search-count" role="status">${found.length} case stud${found.length === 1 ? 'y' : 'ies'} found for “${escapeHtml(query.trim())}”</p>`;
+  if (!found.length) return `${count}<div class="empty-state">Nothing matched. Try another word${scope === 'name' ? ', or search All instead of Names only' : ''}.</div>`;
+  return `${count}<div class="${gridClass(found.length)}">${found.map((cs) => caseCardHtml(cs, found.length === 1)).join('')}</div>`;
+}
+
+// The search lives in the address (#/search?q=…&in=name), so Back from a case study returns to it.
+function searchHash(query, scope) {
+  if (!query.trim()) return '#/';
+  return `#/search?q=${encodeURIComponent(query)}${scope === 'name' ? '&in=name' : ''}`;
+}
+
+function renderHome(query = '', scope = 'all') {
+  const app = document.getElementById('app');
+  app.innerHTML = `${searchBarHtml(query, scope)}<div class="home-body">${query.trim() ? searchResultsHtml(query, scope) : homeSectionsHtml()}</div>`;
   attachLogoFallbacks(app);
+  // (On the server, which draws the same HTML, there is nothing to wire up.)
+  const form = app.querySelector ? app.querySelector('[data-search]') : null;
+  if (!form) return;
+  const input = form.querySelector('input');
+  const body = app.querySelector('.home-body');
+  let current = scope;
+  let timer = null;
+  const update = () => {
+    const q = input.value;
+    window.history.replaceState(null, '', searchHash(q, current));
+    body.innerHTML = q.trim() ? searchResultsHtml(q, current) : homeSectionsHtml();
+    attachLogoFallbacks(body);
+  };
+  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(update, 120); });
+  form.addEventListener('submit', (e) => { e.preventDefault(); clearTimeout(timer); update(); });
+  form.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-scope]');
+    if (!chip) return;
+    current = chip.dataset.scope;
+    form.querySelectorAll('[data-scope]').forEach((b) => {
+      b.classList.toggle('is-on', b === chip);
+      b.setAttribute('aria-checked', String(b === chip));
+    });
+    update();
+    input.focus();
+  });
 }
 
 function renderCategory(slug) {
@@ -181,28 +371,7 @@ function renderCategory(slug) {
 
   const cases = casesForTag(slug);
   const cardsHtml = cases.length
-    ? cases.map((cs) => {
-        const tags = cs.tags
-          .map((t) => CATEGORIES.find((c) => c.slug === t))
-          .filter(Boolean)
-          .map((c) => `<span class="tag-pill">${iconHtml(c)} ${escapeHtml(c.name)}</span>`)
-          .join('');
-        const hasContent = Array.isArray(cs.content) && (cs.content.length || cs.isNew);
-        const href = hasContent ? `#/case/${cs.id}` : cs.url;
-        const linkAttrs = hasContent ? '' : ' target="_blank" rel="noopener noreferrer"';
-        const ctaLabel = hasContent ? 'Read case study' : 'Open case study';
-        const ctaIcon = hasContent ? '&rarr;' : '&nearr;';
-        const cover = cs.cover ? `<div class="card-cover"><img src="${escAttr(cs.cover)}" alt="" loading="lazy" /></div>` : '';
-        const icon = cs.icon ? `<span class="card-case-icon" aria-hidden="true">${escapeHtml(cs.icon)}</span> ` : '';
-        return `
-          <a class="card${cases.length === 1 ? ' card--row card--row-case' : ''}${cs.cover ? ' card--cover' : ''}" href="${escapeHtml(href)}"${linkAttrs}>
-            ${cover}<h3>${icon}${escapeHtml(cs.title)}</h3>
-            <p>${escapeHtml(cs.description)}</p>
-            <div class="tag-row">${tags}</div>
-            <span class="card-cta">${ctaLabel} <span aria-hidden="true">${ctaIcon}</span></span>
-          </a>
-        `;
-      }).join('')
+    ? cases.map((cs) => caseCardHtml(cs, cases.length === 1)).join('')
     : `<div class="empty-state">No case studies tagged here yet. More coming soon.</div>`;
 
   app.innerHTML = `
@@ -518,11 +687,15 @@ function router() {
   const hash = window.location.hash || '#/';
   const tagMatch = hash.match(/^#\/tag\/([a-z0-9-]+)$/i);
   const caseMatch = hash.match(/^#\/case\/([a-z0-9-]+)$/i);
+  const searchMatch = hash.match(/^#\/search\?(.*)$/);
 
   if (caseMatch) {
     renderCaseDetail(caseMatch[1]);
   } else if (tagMatch) {
     renderCategory(tagMatch[1]);
+  } else if (searchMatch) {
+    const params = new URLSearchParams(searchMatch[1]);
+    renderHome(params.get('q') || '', params.get('in') === 'name' ? 'name' : 'all');
   } else {
     renderHome();
   }

@@ -2032,3 +2032,26 @@ select.ed-type:hover { background: var(--accent-soft); }
   .ed-newcat-preview-wrap { position: static; }
 }
 .ed-newcat-logo [hidden] { display: none; }
+
+/* Search: a box at the top of the home page; results replace the categories while it has text */
+.site-search { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px 14px; max-width: 760px; margin: 8px auto 34px; }
+.site-search-box {
+  flex: 1 1 420px; display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 0 18px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--surface); box-shadow: var(--shadow);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.site-search-box:focus-within { border-color: var(--accent-vivid); box-shadow: 0 0 0 3px var(--accent-soft); }
+.site-search-icon { display: inline-flex; color: var(--text-muted); }
+.site-search-box input {
+  flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text);
+  font: inherit; font-size: 16px;
+}
+.site-search-box input::placeholder { color: var(--text-muted); }
+.site-search-scope { display: inline-flex; gap: 6px; padding: 4px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); }
+.site-search-chip {
+  min-height: 34px; padding: 0 14px; border: 0; border-radius: 999px; background: transparent;
+  color: var(--text-muted); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.site-search-chip:hover { color: var(--text); }
+.site-search-chip.is-on { background: var(--accent-soft); color: var(--accent-text, var(--accent)); }
+.search-count { margin: 0 0 16px; text-align: center; font-size: 14px; color: var(--text-muted); }

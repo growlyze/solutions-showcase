@@ -22,6 +22,7 @@
     });
   }
 
-  new MutationObserver(scan).observe(document.getElementById('app'), { childList: true });
+  // subtree: search results are drawn inside the page without redrawing all of it.
+  new MutationObserver(scan).observe(document.getElementById('app'), { childList: true, subtree: true });
   scan();
 })();
