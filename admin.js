@@ -254,9 +254,59 @@ function adminRouter({ store, getOriginal, categorySlugs, originalGroups = [], s
     res.json({ admin: false });
   });
 
+  const ops = createAdminOps({ store, getOriginal, categorySlugs, originalGroups, siteCats, overrides, hidden, onChange });
+  // Runs one operation and answers with its result, or with its error message and status.
+  const route = (handler) => async (req, res, next) => {
+    try {
+      const out = await handler(req);
+      res.status(out.status || 200).json(out.body);
+    } catch (e) {
+      if (e instanceof OpError) return res.status(e.status).json({ error: e.message });
+      next(e);
+    }
+  };
+
+  router.post('/cases', requireAdmin, express.json({ limit: '3mb' }), route(async (req) => ({ status: 201, body: { ok: true, ...(await ops.createCase(req.body)) } })));
+  router.post('/cases/:id/revert', requireAdmin, route(async (req) => ({ body: { ok: true, ...(await ops.revertCase(req.params.id)) } })));
+  router.put('/cases/:id', requireAdmin, express.json({ limit: '3mb' }), route(async (req) => ({ body: { ok: true, ...(await ops.updateCase(req.params.id, req.body)) } })));
+  router.delete('/cases/:id', requireAdmin, route(async (req) => ({ body: { ok: true, ...(await ops.deleteCase(req.params.id)) } })));
+  router.post('/cases/:id/visibility', requireAdmin, express.json({ limit: '10kb' }),
+    route(async (req) => ({ body: { ok: true, ...(await ops.setVisibility(req.params.id, Boolean(req.body && req.body.hidden))) } })));
+  router.post('/categories', requireAdmin, express.json({ limit: '10kb' }), route(async (req) => ({ status: 201, body: { ok: true, ...(await ops.createCategory(req.body)) } })));
+
+  router.post('/uploads', requireAdmin, express.raw({ type: Object.values(MIME_BY_EXT), limit: '8mb' }), route(async (req) => {
+    const ext = Object.keys(MIME_BY_EXT).find((k) => MIME_BY_EXT[k] === req.get('content-type'));
+    if (!ext || !Buffer.isBuffer(req.body) || !req.body.length) throw new OpError(400, 'Upload a PNG, JPG, WebP or GIF image (up to 8 MB).');
+    return { body: { file: await ops.saveImage(req.body, ext) } };
+  }));
+
+  // Images inside content pasted from another page (Notion, Google Docs, a website) arrive as
+  // links; the server downloads each one and keeps its own copy, so the page never depends on
+  // the other site. Only real images up to 8 MB are accepted.
+  router.post('/uploads/from-url', requireAdmin, express.json({ limit: '10kb' }), route(async (req) => ({ body: { file: await ops.imageFromUrl(req.body && req.body.url) } })));
+
+  router.use((err, req, res, next) => {
+    if (err.type === 'entity.too.large') return res.status(413).json({ error: 'That is too large to upload.' });
+    next(err);
+  });
+
+  return router;
+}
+
+// ---------- the editing operations ----------
+// Shared by the admin API above and the MCP server (mcp.js), so a change made from Claude goes
+// through exactly the same checks and storage as one made in the admin. Each throws an OpError
+// with the status and message the admin API answers with.
+class OpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+function createAdminOps({ store, getOriginal, categorySlugs, originalGroups = [], siteCats = { categories: [], groups: [] }, overrides, hidden = new Set(), onChange }) {
   // A case study created on the site: everything it has is in the store.
   const added = (id) => (overrides.get(id) && overrides.get(id).isNew ? overrides.get(id) : null);
   const asNewCase = (id, data) => ({ id, source: 'Site', url: '', isNew: true, ...data });
+  const exists = (id) => Boolean(getOriginal(id) || added(id)) && !(overrides.get(id) || {}).isDeleted;
+  const valid = (fn) => { try { return fn(); } catch (e) { throw new OpError(400, e.message); } };
 
   // Its address comes from the title, kept unique (case studies in data.js included).
   function newId(title) {
@@ -267,182 +317,179 @@ function adminRouter({ store, getOriginal, categorySlugs, originalGroups = [], s
     return id;
   }
 
-  async function persist(id, data, res, respond) {
+  async function persist(id, data) {
     try {
       await store.saveOverride(id, data);
-      overrides.set(id, { ...data, updatedAt: new Date().toISOString() });
-      onChange();
-      respond();
     } catch (e) {
       console.error('Saving case study failed', e);
-      res.status(500).json({ error: 'Saving failed on the server. Please try again.' });
+      throw new OpError(500, 'Saving failed on the server. Please try again.');
     }
+    overrides.set(id, { ...data, updatedAt: new Date().toISOString() });
+    onChange();
   }
 
-  router.post('/cases', requireAdmin, express.json({ limit: '3mb' }), async (req, res) => {
-    let data;
-    try { data = cleanCase(req.body, categorySlugs); } catch (e) { return res.status(400).json({ error: e.message }); }
-    const id = newId(data.title);
-    const record = { ...data, isNew: true, createdAt: new Date().toISOString() };
-    await persist(id, record, res, () => res.status(201).json({ ok: true, caseStudy: asNewCase(id, record) }));
-  });
+  async function storeImage(buffer, ext) {
+    const name = `${crypto.randomBytes(12).toString('hex')}.${ext}`;
+    await store.saveUpload(name, MIME_BY_EXT[ext], buffer);
+    return `uploads/${name}`;
+  }
 
-  router.post('/cases/:id/revert', requireAdmin, async (req, res) => {
-    const original = getOriginal(req.params.id);
-    if (!original) return res.status(404).json({ error: 'Case study not found.' });
-    try {
-      await store.deleteOverride(req.params.id);
-      overrides.delete(req.params.id);
-      onChange();
-      res.json({ ok: true, caseStudy: original, edited: false });
-    } catch (e) {
-      console.error('Reverting case study failed', e);
-      res.status(500).json({ error: 'Reverting failed on the server. Please try again.' });
-    }
-  });
+  return {
+    exists,
+    async createCase(body) {
+      const data = valid(() => cleanCase(body, categorySlugs));
+      const id = newId(data.title);
+      const record = { ...data, isNew: true, createdAt: new Date().toISOString() };
+      await persist(id, record);
+      return { caseStudy: asNewCase(id, record) };
+    },
 
-  router.put('/cases/:id', requireAdmin, express.json({ limit: '3mb' }), async (req, res) => {
-    const original = getOriginal(req.params.id);
-    const existingNew = added(req.params.id);
-    if ((!original && !existingNew) || (overrides.get(req.params.id) || {}).isDeleted) return res.status(404).json({ error: 'Case study not found.' });
-    let data;
-    try { data = cleanCase(req.body, categorySlugs); } catch (e) { return res.status(400).json({ error: e.message }); }
-    if (existingNew) {
-      const record = { ...data, isNew: true, createdAt: existingNew.createdAt };
-      return persist(req.params.id, record, res, () => res.json({ ok: true, caseStudy: asNewCase(req.params.id, record) }));
-    }
-    await persist(req.params.id, data, res, () => res.json({ ok: true, caseStudy: { ...original, ...data }, edited: true }));
-  });
-
-  // Original studies are hidden with a persistent tombstone; site-created studies are removed.
-  router.delete('/cases/:id', requireAdmin, async (req, res) => {
-    const original = getOriginal(req.params.id);
-    const existingNew = added(req.params.id);
-    if ((!original && !existingNew) || (overrides.get(req.params.id) || {}).isDeleted) return res.status(404).json({ error: 'Case study not found.' });
-    try {
-      if (hidden.has(req.params.id)) {
-        await store.saveHiddenCaseIds([...hidden].filter((h) => h !== req.params.id));
-        hidden.delete(req.params.id);
-      }
+    async updateCase(id, body) {
+      const original = getOriginal(id);
+      const existingNew = added(id);
+      if (!exists(id)) throw new OpError(404, 'Case study not found.');
+      const data = valid(() => cleanCase(body, categorySlugs));
       if (existingNew) {
-        await store.deleteOverride(req.params.id);
-        overrides.delete(req.params.id);
-      } else {
-        const tombstone = { isDeleted: true, updatedAt: new Date().toISOString() };
-        await store.saveOverride(req.params.id, tombstone);
-        overrides.set(req.params.id, tombstone);
+        const record = { ...data, isNew: true, createdAt: existingNew.createdAt };
+        await persist(id, record);
+        return { caseStudy: asNewCase(id, record) };
+      }
+      await persist(id, data);
+      return { caseStudy: { ...original, ...data }, edited: true };
+    },
+
+    async revertCase(id) {
+      const original = getOriginal(id);
+      if (!original) throw new OpError(404, 'Case study not found.');
+      try {
+        await store.deleteOverride(id);
+      } catch (e) {
+        console.error('Reverting case study failed', e);
+        throw new OpError(500, 'Reverting failed on the server. Please try again.');
+      }
+      overrides.delete(id);
+      onChange();
+      return { caseStudy: original, edited: false };
+    },
+
+    // Original studies are hidden with a persistent tombstone; site-created studies are removed.
+    async deleteCase(id) {
+      const existingNew = added(id);
+      if (!exists(id)) throw new OpError(404, 'Case study not found.');
+      try {
+        if (hidden.has(id)) {
+          await store.saveHiddenCaseIds([...hidden].filter((h) => h !== id));
+          hidden.delete(id);
+        }
+        if (existingNew) {
+          await store.deleteOverride(id);
+          overrides.delete(id);
+        } else {
+          const tombstone = { isDeleted: true, updatedAt: new Date().toISOString() };
+          await store.saveOverride(id, tombstone);
+          overrides.set(id, tombstone);
+        }
+      } catch (e) {
+        console.error('Deleting case study failed', e);
+        throw new OpError(500, 'Deleting failed on the server. Please try again.');
       }
       onChange();
-      res.json({ ok: true, deleted: true });
-    } catch (e) {
-      console.error('Deleting case study failed', e);
-      res.status(500).json({ error: 'Deleting failed on the server. Please try again.' });
-    }
-  });
+      return { deleted: true };
+    },
 
-  // Hiding takes a case study off the public site (pages, sitemap, llms.txt) without deleting it.
-  router.post('/cases/:id/visibility', requireAdmin, express.json({ limit: '10kb' }), async (req, res) => {
-    const id = req.params.id;
-    if ((!getOriginal(id) && !added(id)) || (overrides.get(id) || {}).isDeleted) return res.status(404).json({ error: 'Case study not found.' });
-    const hide = Boolean(req.body && req.body.hidden);
-    const ids = hide ? [...new Set([...hidden, id])] : [...hidden].filter((h) => h !== id);
-    try {
-      await store.saveHiddenCaseIds(ids);
+    // Hiding takes a case study off the public site (pages, sitemap, llms.txt) without deleting it.
+    async setVisibility(id, hide) {
+      if (!exists(id)) throw new OpError(404, 'Case study not found.');
+      const ids = hide ? [...new Set([...hidden, id])] : [...hidden].filter((h) => h !== id);
+      try {
+        await store.saveHiddenCaseIds(ids);
+      } catch (e) {
+        console.error('Changing visibility failed', e);
+        throw new OpError(500, 'Saving failed on the server. Please try again.');
+      }
       if (hide) hidden.add(id); else hidden.delete(id);
       onChange();
-      res.json({ ok: true, hidden: hide });
-    } catch (e) {
-      console.error('Changing visibility failed', e);
-      res.status(500).json({ error: 'Saving failed on the server. Please try again.' });
-    }
-  });
+      return { hidden: hide };
+    },
 
-  // A new category: listed on the home page in the chosen section (or a new section), with its own
-  // page, and selectable for any case study. Stored apart from data.js, like every other admin edit.
-  router.post('/categories', requireAdmin, express.json({ limit: '10kb' }), async (req, res) => {
-    let data;
-    try { data = cleanCategory(req.body); } catch (e) { return res.status(400).json({ error: e.message }); }
-    const allGroups = [...originalGroups, ...siteCats.groups];
-    const groupKeys = new Set(allGroups.map((g) => g.key));
-    let group = null;
-    if (data.newGroup) {
-      // A "new" section with the same name as an existing one just uses that section.
-      const taken = allGroups.find((g) => g.title.toLowerCase() === data.newGroup.toLowerCase());
-      if (taken) data.group = taken.key;
-      else {
-        const base = slugify(data.newGroup, 'section');
-        let key = base;
-        for (let n = 2; groupKeys.has(key); n++) key = `${base}-${n}`;
-        group = { key, title: data.newGroup };
-        data.group = key;
+    // A new category: listed on the home page in the chosen section (or a new section), with its
+    // own page, and selectable for any case study. Stored apart from data.js, like every other edit.
+    async createCategory(body) {
+      const data = valid(() => cleanCategory(body));
+      const allGroups = [...originalGroups, ...siteCats.groups];
+      const groupKeys = new Set(allGroups.map((g) => g.key));
+      let group = null;
+      if (data.newGroup) {
+        // A "new" section with the same name as an existing one just uses that section.
+        const taken = allGroups.find((g) => g.title.toLowerCase() === data.newGroup.toLowerCase());
+        if (taken) data.group = taken.key;
+        else {
+          const base = slugify(data.newGroup, 'section');
+          let key = base;
+          for (let n = 2; groupKeys.has(key); n++) key = `${base}-${n}`;
+          group = { key, title: data.newGroup };
+          data.group = key;
+        }
+      } else if (!groupKeys.has(data.group)) {
+        throw new OpError(400, 'Pick the section the category goes in.');
       }
-    } else if (!groupKeys.has(data.group)) {
-      return res.status(400).json({ error: 'Pick the section the category goes in.' });
-    }
-    const base = slugify(data.name, 'category');
-    let slug = base;
-    for (let n = 2; categorySlugs.has(slug); n++) slug = `${base}-${n}`;
-    const category = { slug, icon: data.icon, group: data.group, name: data.name, description: data.description };
-    if (data.tint) category.tint = data.tint;
-    if (data.logoFile) category.logoFile = data.logoFile;
-    const next = {
-      categories: [...siteCats.categories, category],
-      groups: group ? [...siteCats.groups, group] : siteCats.groups,
-    };
-    try {
-      await store.saveSiteCategories(next);
-    } catch (e) {
-      console.error('Saving category failed', e);
-      return res.status(500).json({ error: 'Saving failed on the server. Please try again.' });
-    }
-    siteCats.categories.push(category);
-    if (group) siteCats.groups.push(group);
-    categorySlugs.add(slug);
-    onChange();
-    res.status(201).json({ ok: true, category, group });
-  });
+      const base = slugify(data.name, 'category');
+      let slug = base;
+      for (let n = 2; categorySlugs.has(slug); n++) slug = `${base}-${n}`;
+      const category = { slug, icon: data.icon, group: data.group, name: data.name, description: data.description };
+      if (data.tint) category.tint = data.tint;
+      if (data.logoFile) category.logoFile = data.logoFile;
+      const next = {
+        categories: [...siteCats.categories, category],
+        groups: group ? [...siteCats.groups, group] : siteCats.groups,
+      };
+      try {
+        await store.saveSiteCategories(next);
+      } catch (e) {
+        console.error('Saving category failed', e);
+        throw new OpError(500, 'Saving failed on the server. Please try again.');
+      }
+      siteCats.categories.push(category);
+      if (group) siteCats.groups.push(group);
+      categorySlugs.add(slug);
+      onChange();
+      return { category, group };
+    },
 
-  router.post('/uploads', requireAdmin, express.raw({ type: Object.values(MIME_BY_EXT), limit: '8mb' }), async (req, res) => {
-    const ext = Object.keys(MIME_BY_EXT).find((k) => MIME_BY_EXT[k] === req.get('content-type'));
-    if (!ext || !Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: 'Upload a PNG, JPG, WebP or GIF image (up to 8 MB).' });
-    const name = `${crypto.randomBytes(12).toString('hex')}.${ext}`;
-    try {
-      await store.saveUpload(name, MIME_BY_EXT[ext], req.body);
-      res.json({ file: `uploads/${name}` });
-    } catch (e) {
-      console.error('Upload failed', e);
-      res.status(500).json({ error: 'Upload failed on the server. Please try again.' });
-    }
-  });
+    // An image (PNG, JPG, WebP or GIF, up to 8 MB) kept by the site; returns its path for img blocks,
+    // covers and category logos.
+    async saveImage(buffer, ext) {
+      if (!MIME_BY_EXT[ext] || !Buffer.isBuffer(buffer) || !buffer.length || buffer.length > 8 * 1024 * 1024) {
+        throw new OpError(400, 'Upload a PNG, JPG, WebP or GIF image (up to 8 MB).');
+      }
+      try {
+        return await storeImage(buffer, ext);
+      } catch (e) {
+        console.error('Upload failed', e);
+        throw new OpError(500, 'Upload failed on the server. Please try again.');
+      }
+    },
 
-  // Images inside content pasted from another page (Notion, Google Docs, a website) arrive as
-  // links; the server downloads each one and keeps its own copy, so the page never depends on
-  // the other site. Only real images up to 8 MB are accepted.
-  router.post('/uploads/from-url', requireAdmin, express.json({ limit: '10kb' }), async (req, res) => {
-    const url = req.body && req.body.url;
-    if (!str(url, 4000) || !/^https?:\/\//i.test(url)) return res.status(400).json({ error: 'That is not an image link.' });
-    try {
-      const r = await fetch(url, { signal: AbortSignal.timeout(15000), redirect: 'follow' });
-      const mime = (r.headers.get('content-type') || '').split(';')[0].trim().replace('image/jpg', 'image/jpeg');
-      const ext = Object.keys(MIME_BY_EXT).find((k) => MIME_BY_EXT[k] === mime);
-      if (!r.ok || !ext) return res.status(400).json({ error: 'That link did not return a PNG, JPG, WebP or GIF image.' });
-      if (Number(r.headers.get('content-length') || 0) > 8 * 1024 * 1024) return res.status(413).json({ error: 'That image is over 8 MB.' });
-      const buffer = Buffer.from(await r.arrayBuffer());
-      if (buffer.length > 8 * 1024 * 1024) return res.status(413).json({ error: 'That image is over 8 MB.' });
-      const name = `${crypto.randomBytes(12).toString('hex')}.${ext}`;
-      await store.saveUpload(name, mime, buffer);
-      res.json({ file: `uploads/${name}` });
-    } catch (e) {
-      res.status(400).json({ error: 'That image could not be downloaded.' });
-    }
-  });
-
-  router.use((err, req, res, next) => {
-    if (err.type === 'entity.too.large') return res.status(413).json({ error: 'That is too large to upload.' });
-    next(err);
-  });
-
-  return router;
+    async imageFromUrl(url) {
+      if (!str(url, 4000) || !/^https?:\/\//i.test(url)) throw new OpError(400, 'That is not an image link.');
+      try {
+        const r = await fetch(url, { signal: AbortSignal.timeout(15000), redirect: 'follow' });
+        const mime = (r.headers.get('content-type') || '').split(';')[0].trim().replace('image/jpg', 'image/jpeg');
+        const ext = Object.keys(MIME_BY_EXT).find((k) => MIME_BY_EXT[k] === mime);
+        if (!r.ok || !ext) throw new OpError(400, 'That link did not return a PNG, JPG, WebP or GIF image.');
+        if (Number(r.headers.get('content-length') || 0) > 8 * 1024 * 1024) throw new OpError(413, 'That image is over 8 MB.');
+        const buffer = Buffer.from(await r.arrayBuffer());
+        if (buffer.length > 8 * 1024 * 1024) throw new OpError(413, 'That image is over 8 MB.');
+        return await storeImage(buffer, ext);
+      } catch (e) {
+        if (e instanceof OpError) throw e;
+        throw new OpError(400, 'That image could not be downloaded.');
+      }
+    },
+  };
 }
 
-module.exports = { adminRouter, isAdmin };
+module.exports = {
+  adminRouter, isAdmin, createAdminOps, OpError, passwordMatches, passwordValue, signingKey, safeEqual, tooManyFailures, failures,
+  BLOCK_TYPES, CALLOUT_TONES, TEXT_ALIGNMENTS, TEXT_COLORS, TABLE_STYLES, TEXT_SIZES, TABLE_WEIGHTS, CELL_ALIGNS, CATEGORY_TINTS,
+};

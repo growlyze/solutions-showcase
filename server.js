@@ -2,7 +2,9 @@ const express = require('express');
 const path = require('path');
 const { create, mergedDataSource, publicDataSource, originalCaseStudies } = require('./site-content');
 const { createStore } = require('./store');
-const { adminRouter, isAdmin } = require('./admin');
+const vm = require('vm');
+const { adminRouter, isAdmin, createAdminOps } = require('./admin');
+const { mcpRouter } = require('./mcp');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -24,10 +26,26 @@ const categorySlugs = new Set(original.categories.map((c) => c.slug));
 let site = null;
 let dataJs = '';
 let adminDataJs = '';
+let adminData = null;
 function rebuild() {
   site = create(overrides, hidden, siteCats);
   dataJs = publicDataSource(overrides, hidden, siteCats);
   adminDataJs = mergedDataSource(overrides, hidden, true, siteCats);
+  adminData = null;
+}
+// Everything the admin sees (hidden case studies included), for the MCP tools; worked out again
+// after each change, the first time a tool needs it.
+function getAdminData() {
+  if (!adminData) {
+    const context = vm.createContext({});
+    vm.runInContext(`${adminDataJs}\n;globalThis.__d = { CATEGORIES, GROUPS, CASE_STUDIES, EDITED_CASE_IDS, HIDDEN_CASE_IDS };`, context);
+    const d = context.__d;
+    adminData = {
+      categories: d.CATEGORIES, groups: d.GROUPS, cases: d.CASE_STUDIES,
+      hidden: new Set(d.HIDDEN_CASE_IDS), edited: new Set(d.EDITED_CASE_IDS),
+    };
+  }
+  return adminData;
 }
 
 const baseUrl = (req) => `${req.protocol}://${req.get('host')}`;
@@ -39,7 +57,7 @@ function send(res, type, body, status = 200) {
   res.status(status).set({ 'Content-Type': type, 'Cache-Control': CACHE }).send(body);
 }
 
-app.use('/api', adminRouter({
+const editing = {
   store,
   getOriginal: (id) => originalById.get(id),
   categorySlugs,
@@ -49,7 +67,10 @@ app.use('/api', adminRouter({
   hidden,
   adminPassword,
   onChange: rebuild,
-}));
+};
+app.use('/api', adminRouter(editing));
+// Editing from Claude: the MCP endpoint (/mcp) and its sign-in (/oauth/*, /.well-known/*).
+app.use(mcpRouter({ ops: createAdminOps(editing), getData: getAdminData, adminPassword }));
 
 app.get(['/admin', '/admin/'], (req, res) => {
   res.set('X-Robots-Tag', 'noindex, nofollow')
